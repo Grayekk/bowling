@@ -184,6 +184,8 @@ body.playing #install-banner{display:none!important}
 .pin.knocked{background:radial-gradient(circle at 35% 30%,var(--bad-tx) 0%,#dc2626 65%,#991b1b 100%);box-shadow:0 0 18px rgba(239,68,68,.5),inset 0 2px 4px rgba(255,255,255,.3);transform:scale(.93)}
 .pin.knocked .pin-num{color:#fff;text-decoration:line-through}
 .pin.knocked .pin-in{border-color:rgba(255,255,255,.35)}
+.pin.left{background:radial-gradient(circle at 35% 30%,#fff 0%,#dbeafe 55%,#93c5fd 100%);box-shadow:0 0 0 3px rgba(var(--acc2-rgb),.95),0 0 18px rgba(var(--acc2-rgb),.55),inset 0 -3px 6px rgba(0,0,0,.2)}
+.pin.left .pin-in{border-color:rgba(var(--acc2-rgb),.8)}
 .pin.dead{background:var(--pin-dead);box-shadow:inset 0 2px 5px rgba(0,0,0,.8);opacity:.4;pointer-events:none}
 .pin.dead .pin-num{color:#52525b}
 .pin.dead .pin-in{border-color:var(--s3)}
@@ -1344,6 +1346,10 @@ html[data-theme="light"] .stype-card{box-shadow:0 14px 40px rgba(0,0,0,.18)}
         <label class="switch"><input type="checkbox" id="set-quick"><span></span></label>
       </div>
       <div class="set-row">
+        <div><div class="t">Które kręgle zaznaczasz</div><div class="d">Zbite (czerwone) albo te, które zostały (podświetlone)</div></div>
+        <select id="set-pinmark" class="input input-sm" style="width:118px"><option value="hit">Zbite</option><option value="left">Zostały</option></select>
+      </div>
+      <div class="set-row">
         <div><div class="t">Przesuwanie palcem między zakładkami</div><div class="d">Przesuń w lewo / w prawo, żeby przejść Tor → Dni → Sprzęt → Staty → Ekipa → Więcej</div></div>
         <label class="switch"><input type="checkbox" id="set-swipe"><span></span></label>
       </div>
@@ -1712,7 +1718,7 @@ const store = {
 };
 
 const DEFAULT_SETTINGS = { playerName: 'Ja', wakeLock: true, vibrate: true, animations: true, quickEntry: false, equipCollapsed: false, lastBackup: null,
-  askStrikeType: true, hand: 'R', lastCat: 'trening', seasonStart: 9, seasonOverride: '',
+  askStrikeType: true, pinMark: 'hit', hand: 'R', lastCat: 'trening', seasonStart: 9, seasonOverride: '',
   startScreen: true, showAvgLine: true, showBallChip: true, showEquip: true, theme: 'dark', accent: 'blue' };
 // Nowy użytkownik zaczyna z pustą torbą — każdy dodaje swoje kule
 const DEFAULT_ARSENAL = [];
@@ -2476,7 +2482,7 @@ function commitRoll(opts = {}) {
   if (activePlayer().isFinished) rotatePlayer();
   pushUndo();
   const pIdx = gameState.active, pl = activePlayer(), fIdx = pl.currentFrame, rIdx = pl.frames[fIdx].rolls.length;
-  const info = applyRoll(gameState.selectedPins, opts);
+  const info = applyRoll(knockedPins(), opts);
   gameState.selectedPins = [];
   // Po strike'u (tylko gracz 1 — Twoje statystyki) można oznaczyć jego rodzaj
   gameState.pendingStrike = info && info.strike && pIdx === 0 && settings.askStrikeType && !gameState.editingGameId ? { p: pIdx, f: fIdx, r: rIdx } : null;
@@ -2942,8 +2948,17 @@ function renderPinDeck() {
   document.querySelectorAll('#pin-deck .pin').forEach(btn => {
     const n = +btn.dataset.pin;
     btn.classList.toggle('dead', !p.standingPins.includes(n));
-    btn.classList.toggle('knocked', p.standingPins.includes(n) && gameState.selectedPins.includes(n));
+    const on = p.standingPins.includes(n) && gameState.selectedPins.includes(n);
+    btn.classList.toggle('knocked', on && !markLeft());
+    btn.classList.toggle('left', on && markLeft());
   });
+}
+/* Tryb zaznaczania: 'hit' = dotykasz zbitych, 'left' = dotykasz tych, które zostały */
+function markLeft() { return settings.pinMark === 'left'; }
+/* Zbite kręgle z tego, co zaznaczył gracz (w trybie „zostały” — wszystkie stojące poza zaznaczonymi) */
+function knockedPins() {
+  const st = activePlayer().standingPins, sel = gameState.selectedPins;
+  return markLeft() ? st.filter(x => !sel.includes(x)) : st.filter(x => sel.includes(x));
 }
 function renderPad() {
   const p = activePlayer();
@@ -2962,8 +2977,11 @@ function updateActionButtons() {
   const p = activePlayer();
   const fresh = rollIsFresh(p.frames[p.currentFrame].rolls);
   $('btn-strike').textContent = fresh ? 'Strike' : 'Spare';
-  const n = gameState.selectedPins.length;
-  $('btn-next').textContent = n === 0 ? 'Dalej (0)' : `Dalej (${n})`;
+  const n = knockedPins().length;
+  $('btn-next').textContent = `Dalej (${n})`;
+  $('deck-hint').innerHTML = markLeft()
+    ? 'Dotknij kręgli, które <b>zostały</b> (można przeciągnąć palcem) → <b>Dalej</b>. Nic nie zostało → <b>Strike</b>.'
+    : 'Dotknij <b>zbitych</b> kręgli (można przeciągnąć palcem) → <b>Dalej</b>. Wszystkie → <b>Strike</b>.';
   const first = !hasAnyRolls() && !gameState.editingGameId;
   $('deck-hint').hidden = !(first && !settings.quickEntry);
   $('deck-wrap').classList.toggle('has-hint', !$('deck-hint').hidden);
@@ -3040,7 +3058,7 @@ function syncEquip() {
   renderOilHint();
 }
 
-const APP_VERSION = 'v6.5';
+const APP_VERSION = 'v6.6';
 const IS_HOSTED = location.protocol === 'http:' || location.protocol === 'https:';
 
 /* Kręgle dopasowane do ekranu: tyle, ile zostaje miejsca nad przyciskami (bez przewijania) */
@@ -4044,6 +4062,7 @@ function renderMore() {
   $('set-ballchip').checked = settings.showBallChip !== false;
   $('set-equip').checked = settings.showEquip !== false;
   $('set-quick').checked = !!settings.quickEntry;
+  $('set-pinmark').value = markLeft() ? 'left' : 'hit';
   if ($('set-swipe')) $('set-swipe').checked = settings.swipeTabs !== false;
   renderCatsSettings();
   renderOilsList();
@@ -4172,6 +4191,10 @@ async function deleteAll() {
    ===================================================================== */
 const APP_URL = 'https://grayekk.github.io/bowling/';
 const CHANGELOG = [
+  { v: 'v6.6', date: '2026-12-08', items: [
+    { icon: 'target', title: 'Zaznaczasz zbite albo te, które zostały', text: 'W Więcej → Na torze → „Które kręgle zaznaczasz” wybierz: Zbite (jak dotąd) albo Zostały — wtedy dotykasz kręgli, które stoją, a apka sama liczy resztę jako zbite.', go: 'sec:gra' },
+    { icon: 'key', title: 'Bez hasła do aplikacji', text: 'Apka otwiera się od razu — wystarczy logowanie kontem. Dostęp nadal mają tylko osoby z listy.' }
+  ] },
   { v: 'v6.5', date: '2026-12-02', items: [
     { icon: 'chart', title: 'Statystyki po kategoriach', text: 'W Statach zaznacz jedną albo kilka kategorii (np. sama liga albo liga + turnieje) — średnia i wszystkie liczby policzą się tylko z nich. „Wszystkie” wraca do całości. Wybór się zapamiętuje.', go: 'stats' },
     { icon: 'target', title: 'Średnia z kategorii dnia', text: 'W Więcej → Na torze możesz włączyć „Średnia tylko z kategorii dnia” — wtedy „ile do średniej” na torze liczy się np. tylko z ligi, bez treningów.', go: 'sec:gra' }
@@ -5174,7 +5197,7 @@ function showHelp() {
       '<b>Tabela ramek</b> — stuknij ramkę (kolorowy numer), żeby do niej wrócić i poprawić rzuty. <b>Maks. możliwy</b> to najwyższy wynik, jaki możesz jeszcze zrobić.',
       '<b>Linijka „ile do średniej”</b> — ile potrzebujesz w tej grze do swojego celu (Staty → Cele), a bez celu — żeby nie obniżyć średniej sezonu. Po grze pokazuje, jak wyszło.',
       '<b>Kula obok numeru ramki</b> (kolorowa kropka i nazwa, np. „Brak kuli”) — stuknij, żeby zmienić kulę od następnego rzutu (np. na spare). Każdy rzut zapamiętuje swoją kulę.',
-      '<b>Kręgle</b> — dotknij te, które <b>zbiłeś</b> (zrobią się czerwone). Możesz przeciągnąć palcem po kilku naraz, ponowne dotknięcie odznacza. Szare już leżą.',
+      '<b>Kręgle</b> — dotknij te, które <b>zbiłeś</b> (zrobią się czerwone). Możesz przeciągnąć palcem po kilku naraz, ponowne dotknięcie odznacza. Szare już leżą. Wolisz zaznaczać te, które <b>zostały</b>? Zmień w Więcej → Na torze → „Które kręgle zaznaczasz”.',
       '<b>Strike</b> (w 2. rzucie <b>Spare</b>) — zbija wszystkie stojące kręgle jednym przyciskiem.',
       '<b>Faul</b> — przekroczenie linii, rzut za 0 punktów.',
       '<b>Dalej (liczba)</b> — zapisuje rzut z zaznaczonymi kręglami. Bez zaznaczenia = 0.',
@@ -5983,7 +6006,7 @@ const ACTIONS = {
   'new-game': () => newGame(),
   'undo': () => undo(),
   'toggle-quick': () => { settings.quickEntry = !settings.quickEntry; gameState.selectedPins = []; saveSettings(); renderAll(); },
-  'strike': () => { gameState.selectedPins = [...activePlayer().standingPins]; commitRoll(); },
+  'strike': () => { gameState.selectedPins = markLeft() ? [] : [...activePlayer().standingPins]; commitRoll(); },
   'next': () => commitRoll(),
   'foul': () => commitRoll({ foul: true }),
   'quick': el => commitRoll({ quickCount: +el.dataset.n }),
@@ -6263,6 +6286,7 @@ function wire() {
   $('set-swipe').addEventListener('change', e => { settings.swipeTabs = e.target.checked; saveSettings(); toast(e.target.checked ? 'Przesuwanie palcem: włączone' : 'Przesuwanie palcem: wyłączone'); });
   $('set-quick').addEventListener('change', e => { settings.quickEntry = e.target.checked; gameState.selectedPins = []; saveSettings(); renderMenuSubs(); toast(e.target.checked ? 'Szybki wpis: liczby zamiast kręgli' : 'Zaznaczasz kręgle', 1600); });
   $('set-stype').addEventListener('change', e => { settings.askStrikeType = e.target.checked; if (!e.target.checked) gameState.pendingStrike = null; saveSettings(); saveCurrent(); });
+  $('set-pinmark').addEventListener('change', e => { settings.pinMark = e.target.value === 'left' ? 'left' : 'hit'; gameState.selectedPins = []; saveSettings(); saveCurrent(); renderAll(); toast(markLeft() ? 'Zaznaczasz kręgle, które zostały' : 'Zaznaczasz zbite kręgle', 1600); });
   $('set-hand').addEventListener('change', e => { settings.hand = e.target.value === 'L' ? 'L' : 'R'; saveSettings(); toast(settings.hand === 'L' ? 'Ręka: lewa — kieszeń 1-2' : 'Ręka: prawa — kieszeń 1-3'); });
   $('import-file').addEventListener('change', e => {
     const f = e.target.files && e.target.files[0];
