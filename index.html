@@ -8077,12 +8077,22 @@ function showMatch(tid, mid, refresh) {
   [['mlm-bku', 'bakerUs'], ['mlm-bkt', 'bakerThem']].forEach(([id, k]) => { const x = $(id); if (x) x.onchange = () => upd({ [k]: Math.max(0, Math.min(300, parseInt(x.value, 10) || 0)) }); });
   ['mlm-bu', 'mlm-bt'].forEach(id => { const x = $(id); if (x) x.onchange = () => upd({ [id === 'mlm-bu' ? 'bonusUs' : 'bonusThem']: Math.max(0, parseInt(x.value, 10) || 0) }); });
 }
+/* Czyje gry z apki pokazać w meczu. Pomijamy (nie kasujemy) wpisy osób spoza składu, które:
+   – nie są już w drużynie, albo
+   – są kopią gier kogoś ze składu (ten sam telefon zalogowany na dwa konta: te same wyniki moje i rywala). */
+function leagueSubs(t, m) {
+  const all = Object.entries(m.sub || {}), games = s => (s && Array.isArray(s.g) ? s.g : []);
+  const inLine = u => Object.values(m.lineup || {}).some(l => (l || []).includes(u));
+  const copyOf = (a, b) => { const n = a.filter((x, k) => b[k] && x.s && x.s === b[k].s && (x.o || 0) === (b[k].o || 0)).length; return n >= 2 && n * 2 >= a.length; };
+  return all.filter(([u, s]) => inLine(u) || ((t.members || []).includes(u) && !all.some(([v, z]) => v !== u && inLine(v) && copyOf(games(s), games(z)))));
+}
 function leagueSubsHTML(t, m) {
-  const R = cleanRules(m.rules), hc = t.hcp || {};
-  const rows = Object.entries(m.sub).map(([u, s]) => {
+  const R = cleanRules(m.rules), hc = t.hcp || {}, subs = leagueSubs(t, m);
+  if (!subs.length) return '';
+  const rows = subs.map(([u, s]) => {
     const g = s && Array.isArray(s.g) ? s.g : [], mp = leagueMap(m, u, g.length);
     const ex = (m.map && Array.isArray(m.map[u])) ? m.map[u] : [];
-    return `<div class="lg-row"><b>${esc(memberName(t, u) || s.n || 'Zawodnik')}</b>${+hc[u] ? ` <span class="xs dim">hcp +${+hc[u]}</span>` : ''}
+    return `<div class="lg-row"><b>${esc((x => x === 'Gracz' && s && s.n ? s.n : x)(memberName(t, u)))}</b>${+hc[u] ? ` <span class="xs dim">hcp +${+hc[u]}</span>` : ''}
       <div class="lg-games">${g.length ? g.map((x, k) => `<label class="lg-g"><span>${k + 1}. gra: <b>${x.s | 0}</b>${x.o ? ` <span class="dim">• rywal ${x.o | 0}</span>` : ''}</span>
         <select class="input input-sm lg-map" data-u="${esc(u)}" data-k="${k}" data-n="${g.length}" aria-label="Do której gry meczu">
           <option value="" ${!Number.isInteger(ex[k]) ? 'selected' : ''}>auto${mp[k] >= 0 ? ` → gra ${mp[k] + 1}` : ' (brak w składzie)'}</option>
