@@ -140,6 +140,9 @@ input[type=color].input{padding:3px;height:42px;cursor:pointer}
 .rl.split span{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;border:1.5px solid var(--bad);color:var(--bad-tx);font-size:12px}
 .fr-t{height:31px;display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:800;letter-spacing:-.02em}
 .fr-t.max{font-size:12px;color:var(--mut);font-weight:700}
+.fr-t.wait{opacity:.4}
+.fix-bar{padding:8px 10px}
+.fix-bar b{white-space:nowrap}
 
 /* --- gracze (chipy) --- */
 .chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:1px}
@@ -915,6 +918,11 @@ html[data-theme="light"] .stype-card{box-shadow:0 14px 40px rgba(0,0,0,.18)}
     <div id="players" class="chips"></div>
 
     <div id="board" class="board" aria-label="Tabela wyników"></div>
+
+    <div id="fix-bar" class="banner banner-acc row between fix-bar" hidden>
+      <span id="fix-text" class="grow"></span>
+      <button type="button" class="btn btn-sm" data-action="fix-cancel">Anuluj</button>
+    </div>
 
     <div id="status-row" class="status-row">
       <span class="grow st-txt"><span id="status" class="strong tx2">Ramka 1 • Rzut 1</span><span class="muted st-max">maks. <b id="max-badge" class="acc">300</b></span></span>
@@ -2427,7 +2435,7 @@ function rotatePlayer() {
 }
 
 function applyRoll(knocked, opts = {}) {
-  const p = activePlayer();
+  const p = opts.player || activePlayer();
   if (!p || p.isFinished) return null;
   const fIdx = p.currentFrame, frame = p.frames[fIdx];
   const fresh = rollIsFresh(frame.rolls);
@@ -2469,7 +2477,7 @@ function applyRoll(knocked, opts = {}) {
     strike, spare, streak, splitConverted: spare && prev && prev.isSplit,
     playerFinished: p.isFinished, playerScore: p.isFinished ? lastScore(p.frames) : 0, playerName: p.name
   };
-  if (frameDone && gameState.players.length > 1) rotatePlayer();
+  if (frameDone && !opts.player && gameState.players.length > 1) rotatePlayer();
   return info;
 }
 
@@ -2478,6 +2486,7 @@ function pushUndo() {
   if (undoStack.length > 60) undoStack.shift();
 }
 function commitRoll(opts = {}) {
+  if (fixing()) { fixRoll(opts); return; }
   if (allFinished()) return;
   if (activePlayer().isFinished) rotatePlayer();
   pushUndo();
@@ -2491,30 +2500,73 @@ function commitRoll(opts = {}) {
   if (info) feedback(info);
 }
 function undo() {
+  const F = fixing();
+  if (F) {   // w trakcie poprawiania: cofa rzut w tej ramce, a bez rzutów — wychodzi z poprawiania
+    if (F.hist.length) { F.draft = F.hist.pop(); gameState.selectedPins = []; renderAll(); } else cancelFix();
+    return;
+  }
   if (!undoStack.length) return;
   gameState = undoStack.pop();
   saveCurrent(); renderAll();
   toast('Cofnięto ostatni ruch');
 }
 
-async function jumpToFrame(i) {
-  const pIdx = gameState.active, n = gameState.players.length;
-  let j = -1;
-  for (let k = undoStack.length - 1; k >= 0; k--) {
-    const s = undoStack[k], sp = s.players[pIdx];
-    if (s.active === pIdx && s.players.length === n && sp && sp.currentFrame === i && sp.frames[i].rolls.length === 0) { j = k; break; }
+/* --- poprawianie jednej ramki: następne ramki zostają bez zmian ---
+   Nowe rzuty zbieramy na boku (draft) i podmieniamy ramkę dopiero, gdy jest cała — do tego czasu gra jest nietknięta.
+   Poprawianie jest ważne tylko dla tej gry i tego gracza (nowa gra, Cofnij, inny gracz → samo się kończy). */
+let fixState = null;
+function fixing() {
+  const F = fixState;
+  return F && F.gs === gameState && F.p === gameState.active && gameState.players[F.p] === F.pl ? F : null;
+}
+/* Gracz, którego kręgle są teraz na ekranie: zwykle aktywny, a przy poprawianiu — jego ramka „na boku” */
+function rollPlayer() { const F = fixing(); return F ? F.draft : activePlayer(); }
+const rollsText = rolls => rollMarks(rolls).map(m => m.t).join(' ');
+/* Kula poprawianego rzutu: ta sama co wcześniej, chyba że gracz wybrał inną */
+function fixBall(F) {
+  if (F.ballSet) return;
+  const old = F.pl.frames[F.f].rolls, r = old[F.draft.frames[F.f].rolls.length] || old[0];
+  F.draft.meta.ballId = (r && r.ballId) || '';
+}
+function jumpToFrame(i) {
+  const p = activePlayer(), F = fixing();
+  if (!p.frames[i] || !p.frames[i].rolls.length) return;
+  gameState.selectedPins = [];
+  if (!p.isFinished && p.currentFrame === i) {   // ramka w trakcie — po niej nic nie ma, wpisujemy ją od nowa
+    if (F) { cancelFix(); return; }
+    pushUndo();
+    p.frames[i].rolls = []; p.standingPins = FULL(); gameState.pendingStrike = null;
+    saveCurrent(); renderAll();
+    toast(`Wpisz ramkę ${i + 1} od nowa („Cofnij” przywraca)`);
+    return;
   }
-  if (j < 0) { toast('Brak historii dla tej ramki — użyj „Cofnij”'); return; }
-  const cnt = undoStack.length - j;
-  const ok = await askConfirm({
-    title: `Wrócić do ramki ${i + 1}?`,
-    message: `Cofnę ${cnt} ${plural(cnt, 'rzut', 'rzuty', 'rzutów')} od początku ramki ${i + 1}${n > 1 ? ' (u wszystkich graczy)' : ''}. Potem wpiszesz je ponownie.`,
-    ok: 'Wróć do ramki'
-  });
-  if (!ok) return;
-  gameState = undoStack[j];
-  undoStack = undoStack.slice(0, j);
+  const d = newPlayer(p.name, p.meta);
+  d.currentFrame = i;
+  fixState = { gs: gameState, p: gameState.active, pl: p, f: i, draft: d, hist: [], ballSet: false };
+  fixBall(fixState);
+  renderAll();
+  $('board').scrollIntoView({ block: 'nearest' });
+}
+function cancelFix() { fixState = null; gameState.selectedPins = []; renderAll(); }
+function fixRoll(opts) {
+  const F = fixing(), knocked = knockedPins(), i = F.f;
+  F.hist.push(clone(F.draft));
+  const info = applyRoll(knocked, { ...opts, player: F.draft });
+  gameState.selectedPins = [];
+  vibrate(info && (info.strike || info.spare) ? [30, 40, 30] : 14);
+  if (F.draft.currentFrame === i && !F.draft.isFinished) { fixBall(F); renderAll(); return; }   // jeszcze jeden rzut
+  // ramka cała → podmiana tylko jej; „Cofnij” przywraca poprzednią
+  fixState = null;
+  pushUndo();
+  const old = F.pl.frames[i].rolls, rolls = F.draft.frames[i].rolls, before = lastScore(F.pl.frames);
+  rolls.forEach((r, k) => { if (old[k] && old[k].strikeType && r.pins === 10 && r.wasFreshRack) r.strikeType = old[k].strikeType; });
+  F.pl.frames[i].rolls = rolls;
+  const ps = gameState.pendingStrike, k = rolls.length - 1, last = rolls[k];
+  if (ps && ps.p === F.p && ps.f === i) gameState.pendingStrike = null;
+  if (last.pins === 10 && last.wasFreshRack && !last.strikeType && F.p === 0 && settings.askStrikeType && !gameState.editingGameId) gameState.pendingStrike = { p: 0, f: i, r: k };
   saveCurrent(); renderAll();
+  const after = lastScore(F.pl.frames);
+  toast(`Poprawiona ramka ${i + 1}: ${rollsText(rolls)}${after !== before ? ` • wynik ${before} → ${after}` : ''}`, 3200);
 }
 
 async function newGame() {
@@ -2615,7 +2667,7 @@ async function removePlayer(idx) {
 function selectPlayer(idx) {
   const p = gameState.players[idx];
   if (!p || idx === gameState.active) return;
-  if (p.isFinished) { toast(`${p.name} zakończył(a) już grę: ${lastScore(p.frames)} pkt`); return; }
+  if (p.isFinished && !allFinished()) { toast(`${p.name} zakończył(a) już grę: ${lastScore(p.frames)} pkt`); return; }
   gameState.active = idx;
   gameState.selectedPins = [];
   saveCurrent(); renderAll();
@@ -2914,7 +2966,8 @@ function renderScoreboard(el, frames, o = {}) {
   const maxP = o.showMax ? calculateMaxPossibleScore(frames) : 0;
   let html = '';
   for (let i = 0; i < 10; i++) {
-    const tenth = i === 9, rolls = frames[i].rolls, marks = rollMarks(rolls);
+    const fix = o.fixRolls && i === o.activeFrame;   // poprawiana ramka pokazuje nowe rzuty
+    const tenth = i === 9, rolls = fix ? o.fixRolls : frames[i].rolls, marks = rollMarks(rolls);
     const active = i === o.activeFrame;
     const slots = tenth ? 3 : 2;
     let cellMarks = [];
@@ -2931,7 +2984,8 @@ function renderScoreboard(el, frames, o = {}) {
     let tot = '', tcls = '';
     if (scores[i] !== null) tot = scores[i];
     else if (tenth && o.showMax) { tot = `(${maxP})`; tcls = 'max'; }
-    const clk = o.clickable && rolls.length > 0;
+    if (o.fixRolls && i >= o.activeFrame) tcls += ' wait';   // sumy przeliczą się po wpisaniu ramki
+    const clk = o.clickable && frames[i].rolls.length > 0;
     html += `<div class="fr ${active ? 'active' : ''} ${clk ? 'click' : ''}" ${clk ? `data-action="${o.frameAction || 'jump-frame'}" data-frame="${i}"${o.gid ? ` data-gid="${esc(o.gid)}"` : ''} role="button" aria-label="Ramka ${i + 1}"` : ''}>
       <div class="fr-h">${i + 1}</div><div class="fr-r">${cells}</div><div class="fr-t ${tcls}">${tot}</div></div>`;
   }
@@ -2944,7 +2998,7 @@ function buildDeck() {
   ).join('')}</div>`).join('');
 }
 function renderPinDeck() {
-  const p = activePlayer();
+  const p = rollPlayer();
   document.querySelectorAll('#pin-deck .pin').forEach(btn => {
     const n = +btn.dataset.pin;
     btn.classList.toggle('dead', !p.standingPins.includes(n));
@@ -2957,11 +3011,11 @@ function renderPinDeck() {
 function markLeft() { return settings.pinMark === 'left'; }
 /* Zbite kręgle z tego, co zaznaczył gracz (w trybie „zostały” — wszystkie stojące poza zaznaczonymi) */
 function knockedPins() {
-  const st = activePlayer().standingPins, sel = gameState.selectedPins;
+  const st = rollPlayer().standingPins, sel = gameState.selectedPins;
   return markLeft() ? st.filter(x => !sel.includes(x)) : st.filter(x => sel.includes(x));
 }
 function renderPad() {
-  const p = activePlayer();
+  const p = rollPlayer();
   const st = p.standingPins.length;
   const fresh = rollIsFresh(p.frames[p.currentFrame].rolls);
   let h = '';
@@ -2974,7 +3028,7 @@ function renderPad() {
   $('pad-info').textContent = `Stoi: ${st} ${plural(st, 'kręgiel', 'kręgle', 'kręgli')}`;
 }
 function updateActionButtons() {
-  const p = activePlayer();
+  const p = rollPlayer();
   const fresh = rollIsFresh(p.frames[p.currentFrame].rolls);
   $('btn-strike').textContent = fresh ? 'Strike' : 'Spare';
   const n = knockedPins().length;
@@ -3058,7 +3112,7 @@ function syncEquip() {
   renderOilHint();
 }
 
-const APP_VERSION = 'v6.6';
+const APP_VERSION = 'v6.7';
 const IS_HOSTED = location.protocol === 'http:' || location.protocol === 'https:';
 
 /* Kręgle dopasowane do ekranu: tyle, ile zostaje miejsca nad przyciskami (bez przewijania) */
@@ -3078,8 +3132,8 @@ function renderAll() {
   requestAnimationFrame(fitPins);
   renderInstallBanner();
   const sess = getActiveSession();
-  const p = activePlayer();
-  const done = allFinished();
+  const p = activePlayer(), F = fixing();
+  const done = allFinished() && !F;
   const editing = !!gameState.editingGameId;
 
   // Ekran startowy: przy uruchomieniu aplikacji albo gdy nie ma aktywnego dnia
@@ -3113,22 +3167,24 @@ function renderAll() {
   setVal('game-lane', gameState.lane || '');
   $('game-counter').textContent = editing ? 'Edycja gry' : `Gra ${nOwner + 1}`;
   renderSessCard();
-  $('btn-undo').disabled = !undoStack.length;
+  $('btn-undo').disabled = !undoStack.length && !F;
   $('btn-quick').classList.toggle('on', !!settings.quickEntry);
 
   const eb = $('edit-banner');
   if (editing) {
     const g = savedGames.find(x => x.id === gameState.editingGameId);
     $('edit-banner-text').textContent = `Edytujesz: ${g ? g.gameTitle + ' (' + fmtDate(g.dateIso) + ')' : 'zapisaną grę'} — dotknij ramki, by ją poprawić.`;
-    eb.hidden = false;
+    eb.hidden = !!F;
   } else eb.hidden = true;
+  $('fix-bar').hidden = !F;
+  if (F) $('fix-text').innerHTML = `Poprawiasz <b>ramkę ${F.f + 1}</b> (było: ${esc(rollsText(F.pl.frames[F.f].rolls))}). Reszta zostaje.`;
 
   renderPlayers();
-  renderScoreboard($('board'), p.frames, { activeFrame: p.isFinished ? -1 : p.currentFrame, showMax: !p.isFinished, clickable: true });
+  renderScoreboard($('board'), p.frames, { activeFrame: F ? F.f : p.isFinished ? -1 : p.currentFrame, showMax: !p.isFinished, clickable: true, fixRolls: F ? F.draft.frames[F.f].rolls : null });
 
   const multi = gameState.players.length > 1;
   $('status').textContent = done ? 'Gra zakończona — zapisz ją poniżej'
-    : `${multi ? p.name + ' • ' : ''}Ramka ${p.currentFrame + 1} • ${p.frames[p.currentFrame].rolls.length + 1}. rzut`;
+    : `${multi ? p.name + ' • ' : ''}Ramka ${rollPlayer().currentFrame + 1} • ${rollPlayer().frames[rollPlayer().currentFrame].rolls.length + 1}. rzut`;
   $('max-badge').textContent = calculateMaxPossibleScore(p.frames);
   renderAvgLine();
   renderStrikeType();
@@ -3149,8 +3205,8 @@ function setupPinGestures() {
   let down = false, mode = null;
   const visited = new Set();
   function touchPin(n, force) {
-    if (allFinished()) return null;
-    const p = activePlayer();
+    if (allFinished() && !fixing()) return null;
+    const p = rollPlayer();
     if (!p.standingPins.includes(n)) return null;
     const sel = gameState.selectedPins.includes(n);
     const m = force || (sel ? 'stand' : 'knock');
@@ -4191,6 +4247,10 @@ async function deleteAll() {
    ===================================================================== */
 const APP_URL = 'https://grayekk.github.io/bowling/';
 const CHANGELOG = [
+  { v: 'v6.7', date: '2026-12-22', items: [
+    { icon: 'edit', title: 'Poprawiasz tylko jedną ramkę', text: 'Dotknij ramki w tabeli i wpisz ją od nowa — następne ramki już nie znikają, a wynik sam się przelicza. „Cofnij” przywraca poprzednią. Działa w trakcie gry, po jej końcu i przy edycji zapisanej gry.' },
+    { icon: 'team', title: 'Średnie z meczu drużyny', text: 'W meczu, w zakładce „Wynik”, widać kto ile zagrał: wszystkie gry, suma i średnia każdego zawodnika oraz całej drużyny. Średnie są też na obrazku do udostępnienia.', go: 'ekipa:teams' }
+  ] },
   { v: 'v6.6', date: '2026-12-08', items: [
     { icon: 'target', title: 'Zaznaczasz zbite albo te, które zostały', text: 'W Więcej → Na torze → „Które kręgle zaznaczasz” wybierz: Zbite (jak dotąd) albo Zostały — wtedy dotykasz kręgli, które stoją, a apka sama liczy resztę jako zbite.', go: 'sec:gra' }
   ] },
@@ -4497,7 +4557,7 @@ function showWelcome() {
     ${stepsHTML([
       'Dotknij kręgli, które <b>zbiłeś</b> (możesz przeciągnąć palcem) i naciśnij <b>Dalej</b>',
       '<b>Strike</b> / <b>Spare</b> — jednym przyciskiem, <b>Faul</b> — gdy przekroczysz linię',
-      'Pomyłka? <b>Cofnij</b> albo dotknij ramki w tabeli',
+      'Pomyłka? <b>Cofnij</b> albo dotknij ramki w tabeli — poprawisz tylko ją',
       'Po 10. ramce naciśnij <b>Zapisz grę</b> — trafi do statystyk',
       'Swoje kule i smarowania dodasz w zakładce <b>Sprzęt</b> (na dole)',
       'Znajomych i drużynę znajdziesz w zakładce <b>Ekipa</b>',
@@ -5036,7 +5096,7 @@ function pendingStrikeRoll() {
   return r && r.pins === 10 ? r : null;
 }
 function renderStrikeType() {
-  const r = settings.askStrikeType ? pendingStrikeRoll() : null;
+  const r = settings.askStrikeType && !fixing() ? pendingStrikeRoll() : null;
   const ov = $('stype');
   const wasHidden = ov.hidden;
   ov.hidden = !r;
@@ -5063,7 +5123,7 @@ function setStrikeType(t) {
 /* Ile potrzebujesz w tej grze do swojej średniej (cel z „Cele → Średnia”, a bez celu: średnia sezonu) */
 function renderAvgLine() {
   const el = $('avg-line'), sess = getActiveSession();
-  if (!sess || gameState.editingGameId || settings.showAvgLine === false) { el.hidden = true; return; }
+  if (!sess || gameState.editingGameId || fixing() || settings.showAvgLine === false) { el.hidden = true; return; }
   const sg = avgPool(sess), avgName = settings.avgSameCat ? `średnia (${sessCat(sess).name})` : "średnia sezonu";
   const savg = sg.length ? sg.reduce((a, g) => a + g.score, 0) / sg.length : null;
   const goal = settings.goals && settings.goals.avg ? settings.goals.avg : null;
@@ -5188,6 +5248,7 @@ function showHelp() {
     sec('bolt', 'Na torze — ekran gry', [
       '<b>Nowa</b> — zaczyna nową grę (niedokończoną możesz przywrócić przyciskiem Cofnij).',
       '<b>Cofnij</b> — cofa ostatni rzut.',
+      '<b>Dotknij ramki</b> w tabeli — poprawiasz tylko tę ramkę, następne zostają.',
       '<b>Szybki wpis</b> — zamiast zaznaczać kręgle, wpisujesz samą liczbę zbitych. Na stałe włączysz w Więcej → Na torze.',
       '<b>Karta dnia</b> (nazwa dnia, kategoria, handicap) → <b>Zmień</b>: kategoria, nazwa, data, sezon, handicap tego dnia i notatki.',
       '<b>Gra … • nazwa, tor, notatki</b> — rozwija: nazwę dnia, tytuł gry, numer toru, notatki z dnia i <b>Dopisz wynik bez ramek</b> (gdy grałeś bez apki).',
@@ -5311,8 +5372,8 @@ function showHelp() {
    ===================================================================== */
 function renderBallChip() {
   const el = $('ball-chip');
-  const p = activePlayer();
-  const show = arsenal.length > 0 && !allFinished() && settings.showBallChip !== false;
+  const p = rollPlayer();
+  const show = arsenal.length > 0 && (!allFinished() || !!fixing()) && settings.showBallChip !== false;
   el.hidden = !show;
   if (!show) return;
   const b = arsenal.find(x => x.id === p.meta.ballId);
@@ -5323,14 +5384,22 @@ function renderBallChip() {
   el.title = 'Kula — stuknij, żeby zmienić';
 }
 function showBallPicker() {
-  const p = activePlayer(), cur = p.meta.ballId || '';
+  const p = rollPlayer(), cur = p.meta.ballId || '';
   const opt = (id, name, sub, color) => `<button type="button" class="ball-opt ${id === cur ? 'on' : ''}" data-action="ball-set" data-id="${esc(id)}">
       <span class="ball-dot" style="background:${color}"></span><span class="grow"><b style="font-size:14.5px">${esc(name)}</b><span class="xs muted" style="display:block">${esc(sub)}</span></span>${id === cur ? ico('check', 'okc') : ''}</button>`;
-  openInfo('Którą kulą rzucasz?', `<p class="xs muted">Zmiana działa od następnego rzutu (ramka ${p.currentFrame + 1}). Wcześniejsze rzuty zostają przy swojej kuli.</p>`
+  openInfo('Którą kulą rzucasz?', `<p class="xs muted">${fixing() ? `Kula tylko dla poprawianej ramki ${p.currentFrame + 1}.` : `Zmiana działa od następnego rzutu (ramka ${p.currentFrame + 1}). Wcześniejsze rzuty zostają przy swojej kuli.`}</p>`
     + arsenal.map(b => opt(b.id, b.name, [b.weight, b.surface].filter(Boolean).join(' • '), validColor(b.color))).join('')
     + opt('', 'Brak / Własna', 'bez przypisanej kuli', '#52525b'));
 }
 function setBall(id) {
+  const F = fixing();
+  if (F) {   // poprawianie: kula tylko dla tej ramki
+    F.ballSet = true;
+    F.draft.meta.ballId = arsenal.some(x => x.id === id) ? id : '';
+    F.draft.frames[F.f].rolls.forEach(r => { if (F.draft.meta.ballId) r.ballId = F.draft.meta.ballId; else delete r.ballId; });
+    closeModal('info-modal'); renderAll();
+    return;
+  }
   const p = activePlayer(), m = p.meta, b = arsenal.find(x => x.id === id);
   m.ballId = b ? b.id : '';
   m.ballName = b ? b.name : 'Brak / Własna';
@@ -6005,11 +6074,12 @@ const ACTIONS = {
   'new-game': () => newGame(),
   'undo': () => undo(),
   'toggle-quick': () => { settings.quickEntry = !settings.quickEntry; gameState.selectedPins = []; saveSettings(); renderAll(); },
-  'strike': () => { gameState.selectedPins = markLeft() ? [] : [...activePlayer().standingPins]; commitRoll(); },
+  'strike': () => { gameState.selectedPins = markLeft() ? [] : [...rollPlayer().standingPins]; commitRoll(); },
   'next': () => commitRoll(),
   'foul': () => commitRoll({ foul: true }),
   'quick': el => commitRoll({ quickCount: +el.dataset.n }),
   'jump-frame': el => jumpToFrame(+el.dataset.frame),
+  'fix-cancel': () => cancelFix(),
   'add-player': () => addPlayer(),
   'remove-player': el => removePlayer(+el.dataset.idx),
   'select-player': el => selectPlayer(+el.dataset.idx),
@@ -7957,6 +8027,7 @@ function showMatch(tid, mid, refresh) {
         <tr class="tot"><td class="strong">Total${r.bUs || r.bThem ? ' + bonus' : ''}</td><td class="n strong">${r.totUs + r.bUs}</td><td class="n strong">${r.totThem + r.bThem}</td><td class="n">${r.pin ? pts(r.pin) : R.pin ? '<span class="dim">…</span>' : ''}</td></tr>
         </tbody></table>
         ${(() => { const o = manOutcome(r, m); return `<div class="tile" style="margin-top:10px"><div class="k">Wynik meczu (max ${half(r.max)} pkt)</div><div class="v ${o === 'w' ? 'okc' : o === 'l' ? 'badc' : ''}">${half(r.us)} : ${half(r.them)}</div><div class="s">${!r.complete ? 'Mecz w trakcie — wpisz wszystkie gry' : r.us !== r.them ? (o === 'w' ? 'Wygraliście!' : 'Tym razem przegrana') : o === 'w' ? 'Remis w punktach — dogrywkę Baker wygraliście!' : o === 'l' ? 'Remis w punktach — dogrywka Baker dla rywala' : matchTie(m) === 'baker' ? 'Remis — wpiszcie dogrywkę Baker (niżej)' : 'Remis'}</div></div>`; })()}
+        ${matchAvgHTML(t, m, r)}
         ${needHTML(r, null)}
         ${matchTie(m) !== 'baker' ? '' : `<details class="help-sec mt8" ${r.complete && r.us === r.them ? 'open' : ''}><summary>${ico('team')}Dogrywka Baker${ico('chevron', 'chev')}</summary><div style="padding:0 12px 12px">
           <p class="xs muted" style="margin:0 0 8px;line-height:1.5">Jedna wspólna gra drużyny — zawodnicy rzucają na zmianę ramkami: ${esc(bakerOrder(R.per))}. Wpisz wynik Bakera obu drużyn — przy remisie w punktach rozstrzyga mecz.</p>
@@ -8022,11 +8093,30 @@ function leagueSubsHTML(t, m) {
   return `<details class="help-sec lg-box" open><summary>${ico('phone')}Gry z apki (tryb ligowy)${ico('chevron', 'chev')}</summary><div style="padding:0 12px 12px">
     <p class="xs muted" style="margin:0 0 8px;line-height:1.45">Gry zawodników z trybu ligowego trafiają same do gier meczu, w których są w składzie (po kolei). Jeśli ktoś grał inaczej, wybierz grę ręcznie — np. jego 2. gra to była 4. gra meczu.</p>${rows}</div></details>`;
 }
+/* Kto ile zagrał w meczu: wyniki po kolei, suma i średnia (od najlepszej średniej) */
+function matchPlayers(m, r) {
+  const by = {};
+  r.games.forEach((g, i) => g.ours.forEach((v, p) => {
+    if (!v) return;
+    const k = ((m.lineup && m.lineup[i]) || [])[p] || 'inny', e = by[k] || (by[k] = { k, sc: Array.from({ length: r.R.games }, () => []), sum: 0, n: 0 });
+    e.sc[i].push(v); e.sum += v; e.n++;
+  }));
+  return Object.values(by).map(e => ({ ...e, avg: e.sum / e.n })).sort((a, b) => b.avg - a.avg);
+}
+function matchAvgHTML(t, m, r) {
+  const list = matchPlayers(m, r);
+  if (!list.length) return '';
+  const n = list.reduce((s, e) => s + e.n, 0), sum = list.reduce((s, e) => s + e.sum, 0);
+  return `<div class="sec-title" style="margin:16px 0 4px">Średnie z tego meczu</div>
+    <table class="tbl mavg-tbl"><thead><tr><th>Zawodnik</th><th class="n">Gry</th><th class="n">Suma</th><th class="n">Średnia</th></tr></thead><tbody>
+    ${list.map(e => `<tr><td><span class="strong">${esc(e.k === 'inny' ? 'Zastępca / Widmo' : memberName(t, e.k))}</span><span class="xs dim" style="display:block">${e.sc.map(x => x.join('+') || '—').join(' • ')}</span></td><td class="n">${e.n}</td><td class="n">${e.sum}</td><td class="n strong acc">${e.avg.toFixed(1)}</td></tr>`).join('')}
+    <tr class="tot"><td class="strong">Drużyna</td><td class="n">${n}</td><td class="n strong">${sum}</td><td class="n strong">${(sum / n).toFixed(1)}</td></tr>
+    </tbody></table>`;
+}
 /* Obrazek z wynikiem meczu (na grupę ligi) */
 function makeMatchCanvas(t, m) {
   const r = manResult(m), R = r.R, W = 1080, P = 56;
-  const people = [];
-  r.games.forEach((g, i) => ((m.lineup && m.lineup[i]) || []).forEach((u, p) => { const k = u || 'inny'; if (g.ours[p] && !people.includes(k)) people.push(k); }));
+  const people = matchPlayers(m, r);
   const rowG = 70, rowP = 64;
   const H = 60 + 172 + 152 + 56 + R.games * rowG + 40 + 56 + people.length * rowP + 40 + 96;
   const { c, ctx } = newCard(W, H);
@@ -8057,32 +8147,30 @@ function makeMatchCanvas(t, m) {
   });
   y += 40;
   // zawodnicy
-  const many = R.games > 6;
-  const gx = i => W - P - 200 - (R.games - 1 - i) * 92;
+  const many = R.games > 5;
+  const gx = i => W - P - 300 - (R.games - 1 - i) * 82;
   ctx.textBaseline = 'middle'; cFont(ctx, 22, 800); ctx.fillStyle = CARD.mut;
   ctx.textAlign = 'left'; ctx.fillText('ZAWODNIK', P + 20, y + 20);
   ctx.textAlign = 'right';
-  if (many) { ctx.fillText('GRY', W - P - 380, y + 20); ctx.fillText('ŚREDNIA', W - P - 200, y + 20); }
+  if (many) ctx.fillText('GRY', W - P - 320, y + 20);
   else for (let i = 0; i < R.games; i++) ctx.fillText(String(i + 1), gx(i), y + 20);
-  ctx.fillText('SUMA', W - P - 20, y + 20);
+  ctx.fillText('SUMA', W - P - 170, y + 20); ctx.fillText('ŚREDNIA', W - P - 20, y + 20);
   y += 56;
   const best = Math.max(0, ...r.games.flatMap(g => g.ours.filter(Boolean)));
-  people.forEach(k => {
+  people.forEach(({ k, sc, sum, n, avg }) => {
     const hh = rowP - 10, mid = y + hh / 2;
     rr(ctx, P, y, W - 2 * P, hh, 12); ctx.fillStyle = CARD.s1; ctx.fill();
     const name = k === 'inny' ? 'Zastępca' : k === myUid() ? (crewMyName() || 'Ty') : memberName(t, k);
-    ctx.textAlign = 'left'; cFont(ctx, 26, 700); ctx.fillStyle = CARD.tx2; ctx.fillText(fitText(ctx, name, (many ? W - P - 470 : gx(0) - 90) - P), P + 20, mid);
-    let sum = 0, cnt = 0;
+    ctx.textAlign = 'left'; cFont(ctx, 26, 700); ctx.fillStyle = CARD.tx2; ctx.fillText(fitText(ctx, name, (many ? W - P - 400 : gx(0) - 70) - P), P + 20, mid);
     ctx.textAlign = 'right';
-    r.games.forEach((g, i) => {
-      const line = (m.lineup && m.lineup[i]) || [], p = line.map(u => u || 'inny').indexOf(k), v = p >= 0 ? g.ours[p] : null;
-      if (v) { sum += v; cnt++; }
-      if (many) return;
-      cFont(ctx, 26, v === best ? 900 : 700); ctx.fillStyle = v === best && v ? '#6ee7b7' : v ? CARD.tx : CARD.mut;
-      ctx.fillText(v ? String(v) : '—', gx(i), mid);
+    if (!many) sc.forEach((x, i) => {
+      const v = x.length ? Math.max(...x) : 0;
+      cFont(ctx, x.length > 1 ? 18 : 26, v === best ? 900 : 700); ctx.fillStyle = v === best && v ? '#6ee7b7' : v ? CARD.tx : CARD.mut;
+      ctx.fillText(x.join('+') || '—', gx(i), mid);
     });
-    if (many) { cFont(ctx, 26, 700); ctx.fillStyle = CARD.tx; ctx.fillText(String(cnt), W - P - 380, mid); ctx.fillText(cnt ? (sum / cnt).toFixed(1) : '—', W - P - 200, mid); }
-    cFont(ctx, 28, 900); ctx.fillStyle = CARD.tx; ctx.fillText(String(sum), W - P - 20, mid);
+    else { cFont(ctx, 26, 700); ctx.fillStyle = CARD.tx; ctx.fillText(String(n), W - P - 320, mid); }
+    cFont(ctx, 26, 800); ctx.fillStyle = CARD.tx; ctx.fillText(String(sum), W - P - 170, mid);
+    cFont(ctx, 28, 900); ctx.fillStyle = '#93c5fd'; ctx.fillText(avg.toFixed(1), W - P - 20, mid);
     y += rowP;
   });
   cardFooter(ctx, W, H, P, `${R.games} ${plural(R.games, 'gra', 'gry', 'gier')} • pojedynek ${half(R.duel)}, total gry ${half(R.team)}, total meczu ${half(R.pin)} pkt`);
